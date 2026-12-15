@@ -14,12 +14,23 @@ HELP = (
     "Для решения бот пришлёт команды с номером предложения.\n"
     "/discard — закрыть незавершённую запись о еде."
 )
-DATE_REFERENCE = re.compile(
-    r"\b(?:позавчера|вчера|сегодня|завтра|послезавтра|понедельник[ауе]?|вторник[ауе]?|"
-    r"сред[ауые]|четверг[ауе]?|пятниц[ауые]|суббот[ауые]|воскресень[ея])\b|"
-    r"\b[0-9]{1,2}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|"
-    r"сентября|октября|ноября|декабря|числа)\b|"
-    r"\b[0-9]{1,4}[./-][0-9]{1,2}\b|\b[0-9]{1,2}-(?:е|го)\b",
+MONTHS = {
+    name: number for number, name in enumerate(
+        "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split(), 1
+    )
+}
+EXPLICIT_DATE = re.compile(
+    r"\b(?:(?P<iso>[0-9]{4}-[0-9]{2}-[0-9]{2})|"
+    r"(?P<day>[0-9]{1,2})(?:\s+(?P<month_name>" + "|".join(MONTHS) +
+    r")|[./-](?P<month_number>[0-9]{1,2}))"
+    r"(?:[\s./-]+(?P<year>[0-9]{4})(?:\s+года?)?)?)\b",
+    re.IGNORECASE,
+)
+RELATIVE_DAYS = {"позавчера": -2, "вчера": -1, "сегодня": 0, "завтра": 1, "послезавтра": 2}
+RELATIVE_DATE = re.compile(r"\b(?:" + "|".join(RELATIVE_DAYS) + r")\b", re.IGNORECASE)
+CONTEXT_DATE = re.compile(
+    r"\b(?:понедельник[ауе]?|вторник[ауе]?|сред[ауые]|четверг[ауе]?|"
+    r"пятниц[ауые]|суббот[ауые]|воскресень[ея]|[0-9]{1,2}(?:-(?:е|го)|\s+числа))\b",
     re.IGNORECASE,
 )
 MEAL_TYPE_REFERENCES = {
@@ -53,6 +64,22 @@ def resolve_day(value, anchor):
         return date.fromisoformat(value).isoformat()
     if value is not None:
         raise ValueError("Неверная дата.")
+    return None
+
+
+def stated_day(text, anchor, model_date=None):
+    explicit = EXPLICIT_DATE.search(text)
+    if explicit:
+        if explicit["iso"]:
+            return resolve_day(explicit["iso"], anchor)
+        month = (MONTHS[explicit["month_name"].casefold()] if explicit["month_name"]
+                 else int(explicit["month_number"]))
+        return date(int(explicit["year"] or anchor.year), month, int(explicit["day"])).isoformat()
+    relative = RELATIVE_DATE.search(text)
+    if relative:
+        return (anchor + timedelta(days=RELATIVE_DAYS[relative[0].casefold()])).isoformat()
+    if CONTEXT_DATE.search(text):
+        return resolve_day(model_date, anchor)
     return None
 
 
@@ -105,8 +132,14 @@ class Diary:
             model_draft = ({key: draft[key] for key in ("meal_date", "meal_time", "meal_type", "items")}
                            if draft else None)
             try:
-                action = validate(self.model(text, day, model_draft))
-                action["date"] = resolve_day(action["date"], day)
+                date_reply = text.rstrip(".!?")
+                if draft and (EXPLICIT_DATE.fullmatch(date_reply) or RELATIVE_DATE.fullmatch(date_reply)):
+                    action = {"action": "clarify", "date": None, "time": None,
+                              "meal_type": None, "items": []}
+                else:
+                    action = validate(self.model(text, day, model_draft))
+                if action["action"] in {"meal", "clarify", "diary"}:
+                    action["date"] = stated_day(text, day, action["date"])
                 meal_type = action["meal_type"]
                 if meal_type and not MEAL_TYPE_REFERENCES[meal_type].search(text):
                     action["meal_type"] = None
@@ -143,9 +176,6 @@ class Diary:
 
     def record(self, action, message, local, state, writes):
         draft = state.get("meal")
-        if draft and draft["meal_date"] and not DATE_REFERENCE.search(message.text):
-            # A date echoed from the draft or inferred from the current day is not a correction.
-            action = {**action, "date": None}
         if action["action"] == "meal" and draft:
             answers_dish = not draft["items"] and bool(action["items"]) and action["date"] is None
             answers_day = draft["meal_date"] is None and action["date"] is not None and not action["items"]

@@ -54,8 +54,13 @@ class DiaryTests(unittest.TestCase):
     def test_explicit_correction_to_date_is_applied(self):
         self.send(1, "Сегодня поел", action("meal", "today"))
         reply = self.send(2, "Суп, это было 4 ноября",
-                          action("clarify", "2026-11-04", items=[("суп", None)]))
+                          action("clarify", "today", items=[("суп", None)]))
         self.assertIn("2026-11-04", reply)
+
+    def test_explicit_date_has_priority_over_relative_date(self):
+        reply = self.send(1, "Вчера, точнее 3 ноября 2026 года, ел сыр",
+                          action("meal", "today", items=[("сыр", None)]))
+        self.assertIn("2026-11-03", reply)
 
     def test_fragment_marked_as_meal_can_complete_a_draft(self):
         self.send(1, "Сегодня поел", action("meal", "today"))
@@ -97,9 +102,9 @@ class DiaryTests(unittest.TestCase):
         self.assertIsNone(self.send(1, "Сегодня ел суп", user=99))
         self.assertIn("намерение", self.send(2, "Завтра поем суп", action("future")))
         self.assertIn("в какой день", self.send(
-            3, "На днях ел суп", action("meal", items=[("суп", None)])))
+            3, "На днях ел суп", action("meal", "today", items=[("суп", None)])))
         self.assertIn("записей нет", self.send(4, "/today"))
-        self.assertIn("2026-11-04", self.send(5, "Вчера", action("clarify", "yesterday")))
+        self.assertIn("2026-11-04", self.send(5, "Вчера"))
         self.assertFalse((self.path / "sources/10001-1.md").exists())
 
     def test_interrupted_commit_recovers_and_deduplicates_before_next_message(self):
